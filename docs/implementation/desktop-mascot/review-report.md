@@ -15,7 +15,7 @@
 | 10 | Minor | `Sources/Settings.swift` | Reset position kept the last display, so with two screens the mascot did not come back to the main one | Fixed (check added) |
 | 11 | Note | `Sources/PopoutPanel.swift` | Stats said "AS OF 120m ago" where the Touch Bar says "2h ago" | Fixed: reuses `StatsRenderer.ago` (check added) |
 | 12 | Note | `Sources/PopoutPanel.swift` | The panel's own toast became unused after #1 | Removed |
-| 13 | Major | Performance (plan step 6 target) | CPU is about 3.5–4% idle and about 6% while Claude works, with the desktop and animated menu bar mascots both on. The plan's target was under about 2%. Profiled down from 18–22%; what remains is the fixed cost of two windows updating each frame | **Left: needs your decision** (see below) |
+| 13 | Major | Performance (plan step 6 target) | CPU is about 3.5–4% idle and about 6% while Claude works, with the desktop and animated menu bar mascots both on. The plan's target was under about 2%. Profiled down from 18–22%; what remains is the fixed cost of two windows updating each frame | **Decided 2026-12-01: idle lowered to 8 fps.** Measured with spinner verbs in (both mascots, idle, 30 s): 7.2% at 15 fps → 6.5% at 8 fps. The frame rate is not the main cost; see `docs/specs/cpu-usage.md` |
 
 **Verdict:** ready for testing after the fixes above. The tests were re-run after them: 138 checks + 5 hook checks pass. One open decision remains (#13).
 

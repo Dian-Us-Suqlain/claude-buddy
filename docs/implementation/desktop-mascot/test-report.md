@@ -24,5 +24,5 @@ Detected stack: plain Swift / AppKit, built with `swiftc` by `build.sh` (no Xcod
 
 ## CPU notes (from `sample` profiles during the run)
 - Swapping the menu bar icon's image each frame made macOS re-snapshot the status item for the other menu bars (`-[NSStatusItem _updateReplicants]`, about 16 ms each): **about 13 % CPU on its own at 10 fps.** The menu bar mascot is now a layer whose contents are swapped, and those copies are refreshed every 3 s.
-- The desktop mascot is drawn into a layer's contents the same way. The status text is its own view, redrawn only when the text changes. The app runs at 15 fps while idle and 30 fps while Claude is busy.
+- The desktop mascot is drawn into a layer's contents the same way. The status text is its own view, redrawn only when the text changes. The app runs at 8 fps while idle (15 fps before #13) and 30 fps while Claude is busy.
 - What's left is mostly the fixed cost of committing two windows' layers each frame (`CA::Transaction::commit`).

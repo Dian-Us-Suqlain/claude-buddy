@@ -706,13 +706,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         startAnimating()
     }
 
-    /// 30 fps while Claude is busy (or on the Touch Bar); 15 fps for the slow idle breathing;
-    /// twice a second when no mascot animates anywhere (status text only).
+    /// 30 fps while Claude is busy (or on the Touch Bar); 8 fps for the slow idle breathe and blink, which is
+    /// drawn from the clock so it keeps its speed and just saves CPU; twice a second when no mascot animates
+    /// anywhere (status text only). Dragging and hovering run on mouse events, not on this timer.
     private func startAnimating() {
         guard !asleep else { return }
         let animated = touchBarActive || desktop.shown || Settings.menuBarMascot
         let busy = touchBarActive || model.mood != .idle
-        let interval = !animated ? 0.5 : busy ? 1.0 / 30 : 1.0 / 15
+        let interval = !animated ? 0.5 : busy ? 1.0 / 30 : 1.0 / 8
         if timer != nil, interval == timerInterval { return }
         timer?.invalidate()
         timerInterval = interval
@@ -739,8 +740,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             lastHop = CACurrentMediaTime()
         }
         desktop.tick()
-        // About 10 fps is plenty at menu bar size (every 3rd frame at 30 fps, every 2nd at 15).
-        if Settings.menuBarMascot, menuAnimator.attached, frameCount % (timerInterval < 0.05 ? 3 : 2) == 0 {
+        // About 10 fps is plenty at menu bar size (every 3rd frame at 30 fps, every frame at the idle 8).
+        if Settings.menuBarMascot, menuAnimator.attached, frameCount % (timerInterval < 0.05 ? 3 : 1) == 0 {
             menuAnimator.show(model.scene())
         }
         if popout.isOpen {
