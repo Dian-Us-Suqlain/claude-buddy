@@ -45,7 +45,9 @@ enum PrivateTouchBar {
 final class StatusModel {
     struct Session { var id: String; var state: String; var since: Double; var workStart: Double; var updated: Double; var tool: String }
 
-    static let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/claudebar/sessions")
+    /// `-sessionsDir <path>` (a launch argument, used only by tests/cpu.sh) reads a made-up session folder instead.
+    static let dir = UserDefaults.standard.string(forKey: "sessionsDir").map { URL(fileURLWithPath: $0, isDirectory: true) }
+        ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/claudebar/sessions")
     static let doneHold: Double = 60         // wave the flag this long, then go back to idle
     static let staleWorking: Double = 20 * 60
 
@@ -518,6 +520,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         NSLog("Claude Buddy: desktop=%d menuBar=%d touchBar=%d (this Mac has a Touch Bar: %d)",
               Settings.desktopMode ? 1 : 0, Settings.menuBarMascot ? 1 : 0, Settings.touchBarMode ? 1 : 0, Settings.hasTouchBar ? 1 : 0)
 
+        watchVisibility()
         model.tick()
         if Settings.onlyWithClaude && !ClaudePresence.isRunning() {
             sleep()   // started at login with no Claude around: stay out of sight until one starts
@@ -653,6 +656,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
 
     // MARK: Only while Claude is running
 
+    // MARK: Who can see the mascot (only drawn when someone can)
+
+    private var screensAwake = true, sessionActive = true, screenLocked = false
+    private var onBattery = Power.onBattery
+    private var screenInUse: Bool { screensAwake && sessionActive && !screenLocked }
+    private var desktopSeen: Bool { desktop.shown && desktop.panel.occlusionState.contains(.visible) }
+    /// The menu bar is covered by a full-screen app (or hidden) when its window isn't visible.
+    private var menuMascotSeen: Bool {
+        Settings.menuBarMascot && (statusItem.button?.window?.occlusionState.contains(.visible) ?? false)
+    }
+
+    private func watchVisibility() {
+        let ws = NSWorkspace.shared.notificationCenter
+        let flags: [(Notification.Name, ReferenceWritableKeyPath<AppDelegate, Bool>, Bool)] = [
+            (NSWorkspace.screensDidSleepNotification, \.screensAwake, false),
+            (NSWorkspace.screensDidWakeNotification, \.screensAwake, true),
+            (NSWorkspace.sessionDidResignActiveNotification, \.sessionActive, false),   // another user switched in
+            (NSWorkspace.sessionDidBecomeActiveNotification, \.sessionActive, true),
+        ]
+        for (name, flag, value) in flags {
+            ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?[keyPath: flag] = value
+                self?.startAnimating()
+            }
+        }
+        let dnc = DistributedNotificationCenter.default()
+        for (name, locked) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+            dnc.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
+                self?.screenLocked = locked
+                self?.startAnimating()
+            }
+        }
+        NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil,
+                                               queue: .main) { [weak self] n in
+            guard let self, let w = n.object as? NSWindow,
+                  w === self.desktop.panel || w === self.statusItem.button?.window else { return }
+            self.startAnimating()
+        }
+        Power.watch { [weak self] in
+            self?.onBattery = Power.onBattery
+            self?.startAnimating()
+        }
+    }
+
     /// Show the mascot (desktop, menu bar, Touch Bar) only while the Claude app or Claude Code
     /// in a terminal is running. Otherwise everything is hidden and the animation stops.
     private(set) var asleep = false
@@ -706,14 +753,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         startAnimating()
     }
 
-    /// 30 fps while Claude is busy (or on the Touch Bar); 8 fps for the slow idle breathe and blink, which is
-    /// drawn from the clock so it keeps its speed and just saves CPU; twice a second when no mascot animates
-    /// anywhere (status text only). Dragging and hovering run on mouse events, not on this timer.
+    /// Seconds between frames. The animation is drawn from the clock, so a lower rate keeps its speed and only
+    /// looks less smooth. Dragging and hovering run on mouse events, not on this timer.
+    /// - Touch Bar: 30 fps (its animation is the point of it, and it has its own display).
+    /// - Desktop and menu bar: 20 fps while Claude is busy, 8 fps for the slow idle breathe and blink,
+    ///   and 8 fps on battery even while busy.
+    /// - Twice a second when no mascot can be seen (none on, screen asleep or locked, all covered):
+    ///   the status keeps updating, so the mascot is right when it shows again.
+    static func frameInterval(touchBar: Bool, mascotSeen: Bool, busy: Bool, onBattery: Bool) -> Double {
+        if touchBar { return 1.0 / 30 }
+        if !mascotSeen { return 0.5 }
+        return busy && !onBattery ? 1.0 / 20 : 1.0 / 8
+    }
+
     private func startAnimating() {
         guard !asleep else { return }
-        let animated = touchBarActive || desktop.shown || Settings.menuBarMascot
-        let busy = touchBarActive || model.mood != .idle
-        let interval = !animated ? 0.5 : busy ? 1.0 / 30 : 1.0 / 8
+        let interval = Self.frameInterval(touchBar: touchBarActive && screenInUse,
+                                          mascotSeen: screenInUse && (desktopSeen || menuMascotSeen),
+                                          busy: model.mood != .idle, onBattery: onBattery)
         if timer != nil, interval == timerInterval { return }
         timer?.invalidate()
         timerInterval = interval
@@ -739,9 +796,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             desktop.view.hop()   // keep nudging while Claude waits for you
             lastHop = CACurrentMediaTime()
         }
-        desktop.tick()
-        // About 10 fps is plenty at menu bar size (every 3rd frame at 30 fps, every frame at the idle 8).
-        if Settings.menuBarMascot, menuAnimator.attached, frameCount % (timerInterval < 0.05 ? 3 : 1) == 0 {
+        if desktopSeen { desktop.tick() }
+        // About 10 fps is plenty at menu bar size (every 3rd frame at 30 fps, every 2nd at 20, every one at 8).
+        let every = timerInterval < 0.04 ? 3 : timerInterval < 0.1 ? 2 : 1
+        if menuMascotSeen, menuAnimator.attached, frameCount % every == 0 {
             menuAnimator.show(model.scene())
         }
         if popout.isOpen {

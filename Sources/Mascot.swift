@@ -10,6 +10,7 @@ enum Mood: String { case idle, working, waiting, done }
 struct ArmPose { var dx: CGFloat = 0; var dy: CGFloat = 0; var rot: CGFloat = 0 }
 enum EyeStyle { case normal, focused, happy }
 
+/// A new field here must also go into `Renderer.frameKey`, or an idle frame that only changes it isn't drawn.
 struct Pose {
     var gx: CGFloat = 0, gy: CGFloat = 0
     var bodyDX: CGFloat = 0, bodyDY: CGFloat = 0, bodyRot: CGFloat = 0, bodySY: CGFloat = 1
@@ -368,6 +369,34 @@ private func viewTop(_ sc: Scene) -> CGFloat {
 // MARK: - Renderer
 
 enum Renderer {
+    /// Height of the compact view in mascot units, while idle: `pixelsPerUnit` for `frameKey` is
+    /// the bitmap's height in pixels divided by this.
+    static let unitsHigh = G.viewUnits
+
+    /// What a frame would look like, rounded to half a device pixel: two frames with the same key draw the same
+    /// picture, so the second one need not be drawn. Only the idle mood is compared value by value (its breathing
+    /// moves less than a pixel at small sizes); the other moods animate props every frame and always get a new key.
+    struct FrameKey: Hashable {
+        var mood: Mood
+        var values: [Int]
+    }
+
+    static func frameKey(_ sc: Scene, compact: Bool, pixelsPerUnit ppu: CGFloat) -> FrameKey {
+        guard sc.mood == .idle else { return FrameKey(mood: sc.mood, values: [Int((sc.t * 1000).rounded())]) }
+        var p = idlePose(sc.t)
+        if compact { p.gx = 0 }
+        // A value times the length it moves (in units), in half pixels. Turns and stretches move the far end most.
+        func q(_ v: CGFloat, _ length: CGFloat = 1) -> Int { Int((v * length * ppu * 2).rounded()) }
+        let legLength = G.ground - G.hip
+        var v = [q(p.gx), q(p.gy), q(p.bodyDX), q(p.bodyDY), q(p.bodyRot, G.body.width), q(p.bodySY - 1, G.body.height),
+                 q(p.eyeDX), q(p.eyeDY), q(p.blink - 1, G.eyeSize),
+                 p.eyes == .normal ? 0 : p.eyes == .focused ? 1 : 2,
+                 q(p.rArmReach), q(p.legUpperDX), p.rArmHidden ? 1 : 0, p.legHipPivot ? 1 : 0]
+        for a in [p.lArm, p.rArm] { v += [q(a.dx), q(a.dy), q(a.rot, G.lArm.width)] }
+        for i in 0..<4 { v += [q(p.legRot[i], legLength), q(p.legSY[i] - 1, legLength), q(p.legLift[i])] }
+        return FrameKey(mood: .idle, values: v)
+    }
+
     /// Draws the scene into `bounds` of a flipped view.
     static func draw(_ c: CGContext, bounds: CGRect, scene: Scene, compact: Bool) {
         let s0 = bounds.height / G.viewUnits

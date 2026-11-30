@@ -19,7 +19,7 @@ plist="build/Claude Buddy.app/Contents/Info.plist"
 echo "== Checks"
 srcs=$(ls Sources/*.swift | grep -v '/main.swift$')
 # shellcheck disable=SC2086
-swiftc -O -o "$OUT/checks" $srcs tests/main.swift -framework Cocoa 2>&1 | grep -v -E 'deprecated|^[0-9 ]*\||^ *`-|^$' || true
+swiftc -O -o "$OUT/checks" $srcs tests/main.swift -framework Cocoa -framework IOKit 2>&1 | grep -v -E 'deprecated|^[0-9 ]*\||^ *`-|^$' || true
 "$OUT/checks" || fail=1
 
 echo "== Hook"

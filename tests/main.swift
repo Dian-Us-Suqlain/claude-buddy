@@ -294,6 +294,27 @@ let txd = TranscriptReader().details(transcript: tx.path)
 check(txd?.lastTurn?.uuid == "8f1c2a3b-0d4e-4f5a-9b6c-7d8e9fa0b1c2" && txd?.lastTurn?.durationMs == 92000 && txd?.lastTurn?.at != nil,
       "transcript: the last turn_duration of the main session")
 check(txd?.todos?.map(\.activeForm) == ["Writing tests"], "transcript: the latest TodoWrite list")
+
+// A long transcript: the first read starts near the end (here 600 bytes, inside an old line), skips the cut-off
+// line, and still finds the latest values; later lines are read as they come.
+do {
+    let long = scratch.appendingPathComponent("long.jsonl")
+    let old = #"{"type":"assistant","timestamp":"2026-12-01T09:00:00.000Z","message":{"model":"claude-haiku-5-5","usage":{"input_tokens":1}}}"#
+    let latest = #"{"type":"assistant","timestamp":"2026-12-01T10:00:00.000Z","message":{"model":"claude-opus-5-5","usage":{"input_tokens":42000}}}"#
+    try? Data((Array(repeating: old, count: 40) + [lines[3], latest]).joined(separator: "\n").appending("\n").utf8).write(to: long)
+    let saved = TranscriptReader.firstReadLimit
+    TranscriptReader.firstReadLimit = 600
+    let r = TranscriptReader()
+    let first = r.details(transcript: long.path)
+    check(first?.model == "claude-opus-5-5" && first?.contextTokens == 42000 && first?.lastTurn?.durationMs == 92000,
+          "long transcript: the first read takes the end only, and finds the latest reply and turn")
+    let fh = try? FileHandle(forWritingTo: long)
+    _ = try? fh?.seekToEnd()
+    fh?.write(Data((#"{"type":"assistant","timestamp":"2026-12-01T10:01:00.000Z","message":{"model":"claude-sonnet-5-5","usage":{"input_tokens":43000}}}"# + "\n").utf8))
+    try? fh?.close()
+    check(r.details(transcript: long.path)?.model == "claude-sonnet-5-5", "long transcript: lines added later are read")
+    TranscriptReader.firstReadLimit = saved
+}
 ClaudeWords.home = FileManager.default.homeDirectoryForCurrentUser
 try? FileManager.default.removeItem(at: scratch)
 
@@ -309,5 +330,89 @@ if let real = ClaudeWords.candidates().first {
 }
 
 check(StatsRenderer.ago(2 * 3600 + 60) == "2h ago" && StatsRenderer.ago(7 * 60) == "7m ago", "usage age reads 7m / 2h ago")
+
+// MARK: CPU: frames that look the same are not drawn again
+
+func idleScene(_ t: Double) -> Scene { Scene(mood: .idle, t: t, title: "Ready", subtitle: "") }
+let menuPPU = MenuBarMascot.size.height * 2 / Renderer.unitsHigh
+check(Renderer.frameKey(idleScene(3.2), compact: true, pixelsPerUnit: menuPPU) == Renderer.frameKey(idleScene(3.2), compact: true, pixelsPerUnit: menuPPU),
+      "the same scene gives the same frame key")
+check(Renderer.frameKey(Scene(mood: .working, t: 1, title: "", subtitle: ""), compact: true, pixelsPerUnit: menuPPU)
+      != Renderer.frameKey(Scene(mood: .working, t: 1.05, title: "", subtitle: ""), compact: true, pixelsPerUnit: menuPPU),
+      "busy moods get a new key every frame")
+check(Renderer.frameKey(idleScene(1), compact: true, pixelsPerUnit: menuPPU) != Renderer.frameKey(Scene(mood: .waiting, t: 1, title: "", subtitle: ""), compact: true, pixelsPerUnit: menuPPU),
+      "a mood change gives a new key")
+do {
+    let f = MascotFrames()
+    let a = f.image(idleScene(0.5), scale: 2, size: MenuBarMascot.size, space: MenuBarMascot.sRGB)
+    let b = f.image(idleScene(0.5), scale: 2, size: MenuBarMascot.size, space: MenuBarMascot.sRGB)
+    check(a != nil && a === b && f.drawn == 1, "the same frame twice is drawn once and gives the same image")
+    // 10 s of idle at 8 fps: far fewer drawings than frames, but the animation still moves.
+    let menu = MascotFrames(), desk = MascotFrames()
+    var keys = Set<Renderer.FrameKey>()
+    for i in 0..<80 {
+        let s = idleScene(20 + Double(i) / 8)
+        _ = menu.image(s, scale: 2, size: MenuBarMascot.size, space: MenuBarMascot.sRGB)
+        _ = desk.image(s, scale: 2, size: NSSize(width: 107, height: 68), space: MenuBarMascot.sRGB)
+        keys.insert(Renderer.frameKey(s, compact: true, pixelsPerUnit: menuPPU))
+    }
+    check(menu.drawn > 1 && menu.drawn < 60, "menu bar, 80 idle frames: \(menu.drawn) drawn")
+    // The key is only safe if frames that share it really look alike: none of their pixels may differ by more
+    // than the soft edge a quarter-pixel shift gives.
+    func pixels(_ s: Scene) -> [UInt8] {
+        let img = MenuBarMascot.cgImage(s, scale: 2)!
+        var px = [UInt8](repeating: 0, count: img.width * img.height * 4)
+        CGContext(data: &px, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: img.width * 4,
+                  space: MenuBarMascot.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            .draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+        return px
+    }
+    var firstOfKey: [Renderer.FrameKey: [UInt8]] = [:], worst = 0
+    for i in 0..<80 {
+        let s = idleScene(20 + Double(i) / 8), key = Renderer.frameKey(s, compact: true, pixelsPerUnit: menuPPU)
+        let px = pixels(s)
+        if let first = firstOfKey[key] { worst = max(worst, zip(first, px).map { abs(Int($0) - Int($1)) }.max() ?? 0) }
+        else { firstOfKey[key] = px }
+    }
+    check(worst <= 128, "frames with the same key look alike (largest pixel difference \(worst) of 255)")
+    check(desk.drawn >= menu.drawn, "desktop size changes at least as often as menu bar size (\(desk.drawn) vs \(menu.drawn))")
+}
+
+// The window server's own layout (BGRA) in the screen's colour space looks the same as the old sRGB RGBA.
+/// The image as it looks: drawn (colour-matched by Core Graphics, as the screen does) into a plain sRGB RGBA
+/// bitmap, then the average of its opaque pixels.
+func averageColour(_ img: CGImage) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
+    let w = img.width, h = img.height
+    var px = [UInt8](repeating: 0, count: w * h * 4)
+    let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                        space: MenuBarMascot.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, n: CGFloat = 0
+    for i in stride(from: 0, to: px.count, by: 4) where px[i + 3] == 255 {
+        r += CGFloat(px[i]); g += CGFloat(px[i + 1]); b += CGFloat(px[i + 2]); n += 1
+    }
+    return n == 0 ? (0, 0, 0) : (r / n / 255, g / n / 255, b / n / 255)
+}
+if let p3 = CGColorSpace(name: CGColorSpace.displayP3),
+   let newImg = MenuBarMascot.cgImage(idleScene(0.5), scale: 2, space: p3) {
+    let ctx = CGContext(data: nil, width: newImg.width, height: newImg.height, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: MenuBarMascot.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.translateBy(x: 0, y: CGFloat(newImg.height)); ctx.scaleBy(x: 2, y: -2)
+    Renderer.draw(ctx, bounds: CGRect(origin: .zero, size: MenuBarMascot.size), scene: idleScene(0.5), compact: true)
+    let old = averageColour(ctx.makeImage()!), new = averageColour(newImg)
+    check(newImg.bitmapInfo.rawValue & CGBitmapInfo.byteOrderMask.rawValue == CGBitmapInfo.byteOrder32Little.rawValue,
+          "mascot bitmaps use the window server's BGRA order")
+    check(abs(old.r - new.r) < 0.02 && abs(old.g - new.g) < 0.02 && abs(old.b - new.b) < 0.02,
+          "the colours are the same in Display P3 as in sRGB (\(old) vs \(new))")
+}
+
+// Frame rate
+let fi = AppDelegate.frameInterval
+check(fi(true, false, false, true) == 1.0 / 30, "Touch Bar: 30 fps")
+check(fi(false, true, true, false) == 1.0 / 20, "busy: 20 fps")
+check(fi(false, true, false, false) == 1.0 / 8, "idle: 8 fps")
+check(fi(false, true, true, true) == 1.0 / 8, "busy on battery: 8 fps")
+check(fi(false, false, true, false) == 0.5, "nothing to see (asleep, locked, covered, or no mascot): twice a second")
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

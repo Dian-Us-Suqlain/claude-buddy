@@ -44,6 +44,9 @@ final class TranscriptReader {
         var tail = Data()
     }
     private var cache: [String: Cache] = [:]
+    /// A session's first read starts this far from the end. Everything kept here is a "latest" value, and the mascot
+    /// asks for it from its frames on the main thread, so a 100 MB transcript must not be read whole.
+    static var firstReadLimit: UInt64 = 4 << 20
     private let iso: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -57,12 +60,18 @@ final class TranscriptReader {
         var c = cache[path] ?? Cache()
         let size = (try? fh.seekToEnd()) ?? 0
         if size < c.offset { c = Cache() }   // file was rewritten
+        var startsMidLine = false
+        if c.offset == 0, size > Self.firstReadLimit {
+            c.offset = size - Self.firstReadLimit
+            startsMidLine = true
+        }
         if size > c.offset {
             try? fh.seek(toOffset: c.offset)
             let new = fh.readDataToEndOfFile()
             c.offset += UInt64(new.count)
             var lines = (c.tail + new).split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
             c.tail = Data(lines.removeLast())   // keep any half-written last line for next time
+            if startsMidLine, !lines.isEmpty { lines.removeFirst() }   // the line the read started inside
             for line in lines where !line.isEmpty { apply(Data(line), to: &c) }
         }
         cache[path] = c

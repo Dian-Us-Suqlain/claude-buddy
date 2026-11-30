@@ -115,6 +115,7 @@ final class DesktopMascotView: NSView {
     let pill = StatusPillView()
     /// The mascot itself: a layer whose contents are replaced each frame (cheaper than redrawing the view).
     let mascotLayer = CALayer()
+    let frames = MascotFrames()
 
     init(model: StatusModel) {
         self.model = model
@@ -147,9 +148,11 @@ final class DesktopMascotView: NSView {
         let scale = window?.backingScaleFactor ?? 2
         let m = geometry.mascot
         // The layer is unflipped: y counts up from the bottom of the view.
-        mascotLayer.frame = CGRect(x: m.minX, y: bounds.height - m.maxY - hopOffset, width: m.width, height: m.height)
-        mascotLayer.contentsScale = scale
-        mascotLayer.contents = MenuBarMascot.cgImage(model.scene(), scale: scale, size: m.size)
+        let frame = CGRect(x: m.minX, y: bounds.height - m.maxY - hopOffset, width: m.width, height: m.height)
+        if mascotLayer.frame != frame { mascotLayer.frame = frame }
+        if mascotLayer.contentsScale != scale { mascotLayer.contentsScale = scale }
+        let img = frames.image(model.scene(), scale: scale, size: m.size, space: MenuBarMascot.space(of: window))
+        if (mascotLayer.contents as AnyObject?) !== img { mascotLayer.contents = img }
         refreshPill()
     }
 
