@@ -185,6 +185,129 @@ check(stats.map(\.label) == ["ACCOUNT", "PLAN USAGE", "TOKENS TODAY", "PROMPTS",
       "stats chips without usage")
 
 UserDefaults().removePersistentDomain(forName: suite)
+
+// MARK: Claude Code's words
+
+let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("claudebuddy-checks-\(getpid())")
+try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+
+/// A made-up "program": junk bytes with the two arrays somewhere inside (no copy of Claude Code's list).
+func fakeProgram(_ name: String, junk: Int, working: String, done: String) -> URL {
+    var d = Data((0..<junk).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) })
+    d.append(Data(working.utf8))
+    d.append(Data((0..<junk).map { UInt8(truncatingIfNeeded: $0 &* 17) }))
+    d.append(Data(done.utf8))
+    d.append(Data(repeating: 0, count: 100))
+    let url = scratch.appendingPathComponent(name)
+    try? d.write(to: url)
+    return url
+}
+let sampleWords = ["Accomplishing", "Actioning"] + (1...30).map { "Testword\(String(repeating: "x", count: $0 % 9))ing" } + ["Beboppin'"]
+let workingJS = "[" + sampleWords.map { "\"\($0.replacingOccurrences(of: "'", with: "\\'"))\"" }.joined(separator: ",") + "]"
+let doneJS = #"["Baked","Brewed","Saut\xE9ed","Cr\u00e8med","Worked"]"#
+// Small pieces (4 KB) so both arrays straddle a piece boundary somewhere.
+let fake = fakeProgram("fake-claude", junk: 4000, working: workingJS, done: doneJS)
+let lists = ClaudeWords.extract(from: fake, chunk: 4096)
+check(lists?.working == sampleWords, "word list read from the program (with \\' escapes), across piece boundaries")
+check(lists?.done == ["Baked", "Brewed", "Sautéed", "Crèmed", "Worked"], "done words read, \\xE9 and \\u00e8 decoded")
+for start in [0, 100, 3000, 4095, 4096, 4097] {
+    let u = fakeProgram("fake-\(start)", junk: start, working: workingJS, done: doneJS)
+    check(ClaudeWords.extract(from: u, chunk: 4096)?.working.count == sampleWords.count, "array starting at byte \(start) is found")
+}
+let truncated = fakeProgram("fake-truncated", junk: 10, working: String(workingJS.dropLast(40)), done: doneJS)
+check(ClaudeWords.extract(from: truncated) == nil, "an unfinished array is rejected")
+check(ClaudeWords.parseArray(Data(#"["a","b"]"#.utf8)) == ["a", "b"] && ClaudeWords.parseArray(Data(#"["a",b]"#.utf8)) == nil,
+      "array parsing: strict about quotes")
+check(!ClaudeWords.valid(["Accomplishing", "Actioning"], atLeast: 20), "a 2-word list is rejected")
+check(!ClaudeWords.valid(sampleWords + [String(repeating: "a", count: 300)], atLeast: 20), "a 300-letter entry is rejected")
+check(!ClaudeWords.valid(sampleWords + ["rm -rf /;"], atLeast: 20), "an entry with code-like characters is rejected")
+check(ClaudeWords.extract(from: scratch.appendingPathComponent("missing")) == nil, "no program: nothing read")
+check(ClaudeWords.working.count >= SpinnerVerbs.all.count, "before anything is read, the mascot's own words are used")
+
+// spinnerVerbs: Claude Code's rule
+let base = ["Baking", "Brewing"]
+func custom(_ json: String) -> ClaudeWords.Custom? { ClaudeWords.parseCustom(Data(json.utf8)) }
+check(ClaudeWords.apply(custom(#"{"spinnerVerbs":{"mode":"append","verbs":["Vibing"]}}"#), to: base) == ["Baking", "Brewing", "Vibing"], "spinnerVerbs append")
+check(ClaudeWords.apply(custom(#"{"spinnerVerbs":{"mode":"replace","verbs":["Vibing"]}}"#), to: base) == ["Vibing"], "spinnerVerbs replace")
+check(ClaudeWords.apply(custom(#"{"spinnerVerbs":{"mode":"replace","verbs":[]}}"#), to: base) == base, "spinnerVerbs replace with none keeps the defaults")
+check(ClaudeWords.apply(custom(#"{"theme":"dark"}"#), to: base) == base, "no spinnerVerbs: defaults")
+check(ClaudeWords.apply(custom(#"{"spinnerVerbs":{"mode":"shuffle","verbs":["X"]}}"#), to: base) == base && custom("not json") == nil,
+      "a malformed spinnerVerbs is ignored")
+
+check(ClaudeWords.versionLess("2.1.99", "2.1.332") && ClaudeWords.versionLess("2.1.332", "2.10.0") && !ClaudeWords.versionLess("2.1.332", "2.1.332"),
+      "versions compare as numbers")
+check(ClaudeWords.version(in: "/x/claude/versions/2.1.332") == "2.1.332" && ClaudeWords.version(in: "/usr/local/bin/claude") == nil, "version from a path")
+
+// "Cooked for 1m 32s": indexes worked out separately with Claude Code's JavaScript formula
+for (uuid, n, want) in [("8f1c2a3b-0d4e-4f5a-9b6c-7d8e9fa0b1c2", 8, 5), ("8f1c2a3b-0d4e-4f5a-9b6c-7d8e9fa0b1c2", 7, 4),
+                        ("8f1c2a3b-0d4e-4f5a-9b6c-7d8e9fa0b1c2", 187, 40), ("3e7d1f42-9a0b-4c6d-8e2f-1a3b5c7d9e0f", 7, 6),
+                        ("3e7d1f42-9a0b-4c6d-8e2f-1a3b5c7d9e0f", 187, 108), ("c0ffee00-1234-4abc-8def-0123456789ab", 7, 2),
+                        ("c0ffee00-1234-4abc-8def-0123456789ab", 187, 90), ("a", 187, 97), ("", 8, 0)] {
+    check(ClaudeWords.doneIndex(uuid, count: n) == want, "done word for \(uuid.prefix(8)) of \(n): \(want)")
+}
+for (ms, want) in [(0, "0s"), (12_400, "12s"), (59_999, "59s"), (60_000, "1m 0s"), (92_000, "1m 32s"), (119_600, "2m 0s"),
+                   (3_599_600, "1h 0m 0s"), (3_840_000, "1h 4m 0s"), (90_061_000, "1d 1h 1m")] {
+    check(ClaudeWords.duration(ms: ms) == want, "duration \(ms) ms reads \(want) (got \(ClaudeWords.duration(ms: ms)))")
+}
+
+// One word per turn
+let words = StatusModel()
+var s1 = StatusModel.Session(id: "s1", state: "working", since: 100, workStart: 100, updated: 100, tool: "")
+let first = words.turnWord(s1)
+check((0..<100).allSatisfy { _ in words.turnWord(s1) == first }, "the same word for the whole turn")
+let s2 = StatusModel.Session(id: "s2", state: "working", since: 100, workStart: 100, updated: 100, tool: "")
+_ = words.turnWord(s2)
+check(words.turnWord(s1) == first, "another session doesn't change this one's word")
+var changed = false
+for n in 0..<40 { s1.workStart = 200 + Double(n); if words.turnWord(s1) != first { changed = true; break } }
+check(changed, "a new turn picks a new word")
+
+// The to-do in progress
+ClaudeWords.home = scratch
+let tasks = scratch.appendingPathComponent(".claude/tasks/sess-1")
+try? FileManager.default.createDirectory(at: tasks, withIntermediateDirectories: true)
+func task(_ n: Int, _ json: String) { try? Data(json.utf8).write(to: tasks.appendingPathComponent("\(n).json")) }
+task(1, #"{"id":"1","subject":"Plan","activeForm":"Planning","status":"completed"}"#)
+task(2, #"{"id":"2","subject":"Run the tests","activeForm":"Running  the\ntests","status":"in_progress"}"#)
+task(10, #"{"id":"10","subject":"Later","activeForm":"Doing later","status":"in_progress"}"#)
+check(ClaudeWords.activeTask(session: "sess-1") == (true, "Running the tests"), "in-progress task: its activeForm, spaces tidied, first by number")
+task(2, #"{"id":"2","subject":"Run the tests","status":"in_progress"}"#)
+check(ClaudeWords.activeTask(session: "sess-1").text == "Run the tests", "no activeForm: the subject")
+task(2, #"{"id":"2","subject":"Run the tests","status":"pending"}"#)
+task(10, #"{"id":"10","subject":"Later","status":"completed"}"#)
+check(ClaudeWords.activeTask(session: "sess-1") == (true, nil), "nothing in progress: the turn's word")
+check(ClaudeWords.activeTask(session: "no-such").known == false, "no task folder: look in the transcript instead")
+check(ClaudeWords.inProgress([["content": "Fix bug", "activeForm": "Fixing the bug", "status": "in_progress"]], subjectKey: "content") == "Fixing the bug",
+      "TodoWrite list: same rule")
+
+// The transcript: the last turn_duration and TodoWrite, sidechain lines skipped
+let tx = scratch.appendingPathComponent("t.jsonl")
+let lines = [
+    #"{"type":"assistant","timestamp":"2026-12-01T10:00:00.000Z","message":{"model":"claude-opus-5-5","usage":{"input_tokens":10},"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"content":"Old","activeForm":"Olding","status":"in_progress"}]}}]}}"#,
+    #"{"type":"assistant","timestamp":"2026-12-01T10:00:01.000Z","message":{"model":"claude-opus-5-5","usage":{"input_tokens":10},"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"content":"Write tests","activeForm":"Writing tests","status":"in_progress"}]}}]}}"#,
+    #"{"type":"system","subtype":"turn_duration","durationMs":5000,"uuid":"old-turn","timestamp":"2026-12-01T10:00:02.000Z"}"#,
+    #"{"type":"system","subtype":"turn_duration","durationMs":92000,"uuid":"8f1c2a3b-0d4e-4f5a-9b6c-7d8e9fa0b1c2","timestamp":"2026-12-01T10:05:00.000Z"}"#,
+    #"{"type":"system","subtype":"turn_duration","isSidechain":true,"durationMs":1,"uuid":"subagent","timestamp":"2026-12-01T10:06:00.000Z"}"#,
+]
+try? Data((lines.joined(separator: "\n") + "\n").utf8).write(to: tx)
+let txd = TranscriptReader().details(transcript: tx.path)
+check(txd?.lastTurn?.uuid == "8f1c2a3b-0d4e-4f5a-9b6c-7d8e9fa0b1c2" && txd?.lastTurn?.durationMs == 92000 && txd?.lastTurn?.at != nil,
+      "transcript: the last turn_duration of the main session")
+check(txd?.todos?.map(\.activeForm) == ["Writing tests"], "transcript: the latest TodoWrite list")
+ClaudeWords.home = FileManager.default.homeDirectoryForCurrentUser
+try? FileManager.default.removeItem(at: scratch)
+
+// The real Claude Code on this Mac, when there is one
+if let real = ClaudeWords.candidates().first {
+    let t0 = Date()
+    let l = ClaudeWords.extract(from: real)
+    let secs = Date().timeIntervalSince(t0)
+    check((l?.working.count ?? 0) >= 100 && l?.working.contains("Actioning") == true && l?.done.count == 8,
+          "installed Claude Code (\(real.lastPathComponent)): \(l?.working.count ?? 0) words, \(l?.done.count ?? 0) done words, read in \(String(format: "%.1f", secs)) s")
+} else {
+    print("skip  no Claude Code installed: the live word list wasn't checked")
+}
+
 check(StatsRenderer.ago(2 * 3600 + 60) == "2h ago" && StatsRenderer.ago(7 * 60) == "7m ago", "usage age reads 7m / 2h ago")
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

@@ -9,6 +9,13 @@ struct SessionDetails: Equatable {
     var lastReply: Date?
     var project = ""
     var branch = ""
+    /// Claude Code's last "turn_duration" line: what it prints as "Cooked for 1m 32s".
+    var lastTurn: TurnDuration?
+    /// The last TodoWrite list (older Claude Code; newer ones keep to-dos in ~/.claude/tasks).
+    var todos: [Todo]?
+
+    struct TurnDuration: Equatable { var uuid: String; var durationMs: Int; var at: Date? }
+    struct Todo: Equatable { var content: String; var activeForm: String; var status: String }
 
     var modelName: String { Self.prettyModel(model) }
 
@@ -66,8 +73,18 @@ final class TranscriptReader {
         guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
         if (obj["isSidechain"] as? Bool) == true { return }   // subagent traffic: not the main context
         if obj["subtype"] as? String == "compact_boundary" { c.details.contextTokens = 0 }   // unknown until the next reply
+        if obj["type"] as? String == "system", obj["subtype"] as? String == "turn_duration",
+           let uuid = obj["uuid"] as? String, let ms = obj["durationMs"] as? Int {
+            c.details.lastTurn = .init(uuid: uuid, durationMs: ms, at: (obj["timestamp"] as? String).flatMap(iso.date))
+            return
+        }
         guard obj["type"] as? String == "assistant", let msg = obj["message"] as? [String: Any],
               let model = msg["model"] as? String, model != "<synthetic>" else { return }   // synthetic: error notices, not replies
+        for part in msg["content"] as? [[String: Any]] ?? [] where part["type"] as? String == "tool_use" && part["name"] as? String == "TodoWrite" {
+            let items = (part["input"] as? [String: Any])?["todos"] as? [[String: Any]] ?? []
+            c.details.todos = items.map { .init(content: $0["content"] as? String ?? "", activeForm: $0["activeForm"] as? String ?? "",
+                                                status: $0["status"] as? String ?? "") }
+        }
         let u = msg["usage"] as? [String: Any] ?? [:]
         let n = { (k: String) in (u[k] as? Int) ?? 0 }
         c.details.model = model

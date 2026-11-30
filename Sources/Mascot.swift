@@ -745,14 +745,23 @@ enum Renderer {
     // MARK: Text
 
     static var workingTitleWidth: CGFloat = 82
+    static let titleFont = NSFont.systemFont(ofSize: 14, weight: .semibold)
+
+    /// While working, the title column is as wide as the widest word (with its "…"), so the subtitle
+    /// doesn't jump from turn to turn; capped so long words and to-dos are cut short instead.
+    static func fitTitleColumn(to words: [String]) {
+        let widest = words.map { NSAttributedString(string: $0 + "…", attributes: [.font: titleFont]).size().width }.max() ?? 82
+        workingTitleWidth = min(130, ceil(widest))
+    }
 
     private static func drawText(_ sc: Scene, x: CGFloat, maxX: CGFloat, bounds: CGRect) {
-        let title = NSAttributedString(string: sc.title, attributes: [
-            .font: NSFont.systemFont(ofSize: 14, weight: .semibold),
-            .foregroundColor: NSColor.white,
-        ])
         let para = NSMutableParagraphStyle()
         para.lineBreakMode = .byTruncatingTail
+        let title = NSAttributedString(string: sc.title, attributes: [
+            .font: titleFont,
+            .foregroundColor: NSColor.white,
+            .paragraphStyle: para,
+        ])
         let sub = NSAttributedString(string: sc.subtitle, attributes: [
             .paragraphStyle: para,
             .font: NSFont.systemFont(ofSize: 12, weight: .regular),
@@ -760,10 +769,9 @@ enum Renderer {
         ])
         let th = title.size().height
         let y = bounds.midY - th / 2
-        title.draw(at: NSPoint(x: x, y: y))
-        // While working, the subtitle sits after a fixed column (wide enough for the longest
-        // spinner verb plus "..."), so it doesn't jump as the words and dots change.
+        // While working, the subtitle sits after a fixed column (see fitTitleColumn); a longer title is cut short.
         let titleCol = sc.mood == .working ? workingTitleWidth : title.size().width
+        title.draw(with: NSRect(x: x, y: y, width: titleCol, height: th), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         let subX = x + titleCol + 10
         sub.draw(with: NSRect(x: subX, y: y + (th - sub.size().height) / 2 + 0.5, width: max(0, maxX - subX), height: sub.size().height),
                  options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])

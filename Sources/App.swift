@@ -53,14 +53,19 @@ final class StatusModel {
     private(set) var animStart = CACurrentMediaTime()
     private(set) var sessions: [Session] = []
     private var lastPoll = 0.0
-    private var preview: (mood: Mood, until: Double)?
+    private var preview: (mood: Mood, until: Double, word: String, done: String?)?
     var onMoodChange: ((Mood) -> Void)?
+    /// Each session's word for its current turn: Claude Code picks one per turn and keeps it.
+    private var turnWords: [String: (workStart: Double, word: String)] = [:]
+    private var taskCache: (sid: String, at: Double, value: (known: Bool, text: String?))?
 
     func tick() {
         let now = CACurrentMediaTime()
         guard now - lastPoll >= 0.4 else { return }
         lastPoll = now
         sessions = Self.readSessions()
+        let ids = Set(sessions.map(\.id))
+        turnWords = turnWords.filter { ids.contains($0.key) }
         var m = computeMood()
         if let p = preview {
             if now < p.until { m = p.mood } else { preview = nil }
@@ -69,7 +74,8 @@ final class StatusModel {
     }
 
     func startPreview(_ m: Mood) {
-        preview = (m, CACurrentMediaTime() + (m == .done ? 20 : 12))
+        preview = (m, CACurrentMediaTime() + (m == .done ? 20 : 12), ClaudeWords.working.randomElement() ?? "Working",
+                   ClaudeWords.done.randomElement())
         mood = m == .idle ? .working : .idle   // force a change so the animation restarts
         lastPoll = 0
         tick()
@@ -235,7 +241,6 @@ final class StatusModel {
             return Scene(mood: .waiting, t: t, title: "Needs you",
                          subtitle: n > 1 ? "\(n) sessions are asking for permission" : "Claude is asking for permission")
         case .working:
-            let dots = String(repeating: ".", count: Int(t * 2.5) % 4)
             let w = working.sorted { $0.updated > $1.updated }
             var sub: String
             if let s = w.first, !isPreview {
@@ -244,17 +249,61 @@ final class StatusModel {
             } else {
                 sub = "Editing files · \(Self.duration(t))"
             }
-            // A new spinner verb every few seconds, starting somewhere different each prompt.
-            let seed = Int(working.first?.workStart ?? 0) % SpinnerVerbs.all.count
-            let verb = SpinnerVerbs.all[(seed + Int(t / 3.2) * 11) % SpinnerVerbs.all.count]  // 11 is coprime with the count, so every verb comes up
-            return Scene(mood: .working, t: t, title: verb + dots, subtitle: sub)
+            let words: String
+            if let p = preview {
+                words = p.word
+            } else if let s = w.first {
+                words = activeTodo(s) ?? turnWord(s)
+            } else {
+                words = "Working"
+            }
+            return Scene(mood: .working, t: t, title: words.hasSuffix("…") ? words : words + "…", subtitle: sub)
         case .done:
             var sub = "All finished"
-            if let s = done.max(by: { $0.since < $1.since }), !isPreview, s.workStart > 0, s.since > s.workStart {
-                sub = "Finished in \(Self.duration(s.since - s.workStart))"
+            if let p = preview {
+                if let word = p.done { sub = "\(word) for 12s" }
+            } else if let s = done.max(by: { $0.since < $1.since }) {
+                if let line = claudeDoneLine(s) {
+                    sub = line
+                } else if s.workStart > 0, s.since > s.workStart {
+                    sub = "Finished in \(Self.duration(s.since - s.workStart))"   // until Claude Code has written its own line
+                }
             }
             return Scene(mood: .done, t: t, title: "Done!", subtitle: sub)
         }
+    }
+
+    /// The session's word for this turn: a new one when a new prompt starts a turn.
+    func turnWord(_ s: Session) -> String {
+        if let tw = turnWords[s.id], tw.workStart == s.workStart { return tw.word }
+        let word = ClaudeWords.working.randomElement() ?? "Working"
+        turnWords[s.id] = (s.workStart, word)
+        return word
+    }
+
+    /// The to-do Claude Code is showing instead of its word, if one is in progress (looked up once a second).
+    private func activeTodo(_ s: Session) -> String? {
+        let now = CACurrentMediaTime()
+        var task: (known: Bool, text: String?)
+        if let c = taskCache, c.sid == s.id, now - c.at < 1 {
+            task = c.value
+        } else {
+            task = ClaudeWords.activeTask(session: s.id)
+            taskCache = (s.id, now, task)
+        }
+        if task.known { return task.text }
+        // Older Claude Code: the last TodoWrite in the transcript (only known for the session the mascot is about).
+        guard focusSession?.id == s.id, let todos = detailInfo().0?.todos else { return nil }
+        return ClaudeWords.inProgress(todos.map { ["content": $0.content, "activeForm": $0.activeForm, "status": $0.status] },
+                                      subjectKey: "content")
+    }
+
+    /// "Cooked for 1m 32s": Claude Code's line for this session's last turn, once it has written it.
+    private func claudeDoneLine(_ s: Session) -> String? {
+        guard focusSession?.id == s.id, let turn = detailInfo().0?.lastTurn,
+              (turn.at?.timeIntervalSince1970 ?? 0) >= s.workStart - 1,   // from this turn, not an earlier one
+              let word = ClaudeWords.doneWord(forUUID: turn.uuid) else { return nil }
+        return "\(word) for \(ClaudeWords.duration(ms: turn.durationMs))"
     }
 
     static func label(for tool: String) -> String {
@@ -279,7 +328,7 @@ final class StatusModel {
     }
 }
 
-// MARK: - Spinner verbs (the playful words Claude Code shows while it works)
+// MARK: - Spinner verbs (the mascot's own words, used when Claude Code's can't be read)
 
 enum SpinnerVerbs {
     // Only words of similar width (about 65-86 pt at the title font), so the subtitle column
@@ -441,10 +490,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        let titleFont = NSFont.systemFont(ofSize: 14, weight: .semibold)
-        Renderer.workingTitleWidth = SpinnerVerbs.all
-            .map { NSAttributedString(string: $0 + "...", attributes: [.font: titleFont]).size().width }
-            .max() ?? 82
+        Renderer.fitTitleColumn(to: ClaudeWords.working)
+        ClaudeWords.onChange = { Renderer.fitTitleColumn(to: ClaudeWords.working) }
+        ClaudeWords.refresh()
         fullView = MascotView(model: model, compact: false)
         fullView.widthAnchor.constraint(equalToConstant: MascotView.fullWidth).isActive = true
         trayView = MascotView(model: model, compact: true)
@@ -649,6 +697,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
 
     private func wake() {
         asleep = false
+        ClaudeWords.refresh()   // Claude Code may have been updated while nothing was running
         statusItem.isVisible = true
         model.tick()
         if Settings.touchBarMode { enableTouchBar() }
