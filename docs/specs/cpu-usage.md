@@ -1,6 +1,6 @@
 # Spec: Claude Buddy uses too much CPU
 
-Status: **waiting for approval** (2026-12-01)
+Status: **approved** (2026-12-01). Battery saving is always on (no setting).
 
 ## Symptom
 
@@ -32,7 +32,7 @@ Not yet known: how much is spent outside the app (WindowServer compositing the t
 2. **Draw in the display's colour space.** Create the bitmaps in the screen's colour space (as `NSScreen.colorSpace` gives), so the layer can use them as they are, with no conversion per frame.
 3. **Stop drawing when nobody can see it:** screen locked or asleep, display off, the desktop mascot covered by a full-screen app (`occlusionState`), or the menu bar hidden. The status polling carries on, so the mascot is right when it reappears.
 4. **Busy at 20 fps** for the desktop and menu bar mascots (the Touch Bar stays at 30). Small motions at this size look the same.
-5. **On battery**, use the idle rate even while Claude works (an option, on by default).
+5. **On battery**, use the idle rate even while Claude works (always on, no setting).
 
 Not proposed: cutting the polling further (it is already limited and small), or a different drawing engine (Metal or SwiftUI; too big a change for the gain).
 
@@ -48,6 +48,3 @@ Not proposed: cutting the polling further (it is already limited and small), or 
 - Skipping redraws could leave a stale frame if a change is missed (a mood change, a status text change). The comparison will use the full scene, not a hand-picked subset.
 - Occlusion reports can be late or wrong on some setups (Stage Manager, several Spaces). If it is unreliable, item 3 only uses lock and sleep.
 
-## Open questions
-
-- Should item 5 (battery) be a visible setting, or always on?
