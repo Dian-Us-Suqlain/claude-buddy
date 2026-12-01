@@ -17,13 +17,21 @@ plist="build/Claude Buddy.app/Contents/Info.plist"
 [ -x "build/Claude Buddy.app/Contents/MacOS/ClaudeBuddy" ] || { echo "FAIL  executable missing"; fail=1; }
 [ "$(plutil -extract CFBundleIconFile raw "$plist")" = "AppIcon" ] || { echo "FAIL  CFBundleIconFile"; fail=1; }
 [ -s "build/Claude Buddy.app/Contents/Resources/AppIcon.icns" ] || { echo "FAIL  icon missing"; fail=1; }
+cmp -s assets/AppIcon.icns "build/Claude Buddy.app/Contents/Resources/AppIcon.icns" || { echo "FAIL  bundled icon"; fail=1; }
+# The icon has all 10 sizes (16 to 1024 px), so a wrongly regenerated .icns is caught.
+iconutil -c iconset -o "$OUT/AppIcon.iconset" "build/Claude Buddy.app/Contents/Resources/AppIcon.icns" 2>/dev/null || true
+for sz in 16 32 128 256 512; do
+  for f in "icon_${sz}x${sz}.png" "icon_${sz}x${sz}@2x.png"; do
+    [ -s "$OUT/AppIcon.iconset/$f" ] || { echo "FAIL  icon size $f missing"; fail=1; }
+  done
+done
 [ "$(plutil -extract LSMinimumSystemVersion raw "$plist")" = "13.0" ] || { echo "FAIL  minimum system not 13.0"; fail=1; }
 for h in claudebar-hook.sh claudebar-statusline.sh; do
   cmp -s "hooks/$h" "build/Claude Buddy.app/Contents/Resources/hooks/$h" || { echo "FAIL  bundled $h"; fail=1; }
 done
 minos=$(vtool -show-build "build/Claude Buddy.app/Contents/MacOS/ClaudeBuddy" 2>/dev/null | awk '/minos/ { print $2; exit }')
 [ "$minos" = "13.0" ] || { echo "FAIL  binary built for macOS '$minos', not 13.0"; fail=1; }
-echo "ok    bundle: id, executable, icon, hooks, macOS 13"
+echo "ok    bundle: id, executable, icon (10 sizes), hooks, macOS 13"
 
 echo "== Checks"
 srcs=$(ls Sources/*.swift | grep -v '/main.swift$')

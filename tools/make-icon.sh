@@ -1,6 +1,6 @@
 #!/bin/sh
-# Makes assets/AppIcon.icns from the mascot (tools/make-icon/main.swift). Run only when the mascot's look changes;
-# the .icns is committed, so building the app needs no extra step.
+# Makes assets/AppIcon.icns from the mascot (tools/make-icon/main.swift). Run only when the mascot or the icon's
+# design changes; the .icns is committed, so building the app needs no extra step.
 set -e
 cd "$(dirname "$0")/.."
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/claudebuddy-icon.XXXXXX")
