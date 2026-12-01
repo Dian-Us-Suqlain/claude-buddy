@@ -4,6 +4,8 @@ A little Claude mascot for your Mac that shows what Claude Code is doing, so you
 
 Works with Claude Code in **Terminal** (and editors like VS Code) and in the **Claude desktop app**. No Touch Bar needed.
 
+Claude Buddy is an independent project. It is not made by, endorsed by or affiliated with Anthropic.
+
 ## Where it shows
 
 Pick any mix in **Settings** (menu bar icon → Settings…, or ⌘,):
@@ -38,7 +40,7 @@ It appears when Claude is running and tucks itself away a few seconds after Clau
 
 ## Install
 
-You need a Mac and Xcode or the Xcode Command Line Tools (`xcode-select --install`).
+You need a Mac on macOS 13 or later, and Xcode or the Xcode Command Line Tools (`xcode-select --install`).
 
 ```bash
 git clone https://github.com/Dian-Us-Suqlain/claude-buddy.git
@@ -46,7 +48,11 @@ cd claude-buddy
 ./install.sh --login
 ```
 
-This builds the app, adds small hooks to `~/.claude/settings.json` so Claude Code reports what it's doing (your file is backed up first as `settings.json.claudebar-backup`), starts Claude Buddy, and starts it at every login. Leave out `--login` to start it yourself (`open "build/Claude Buddy.app"`).
+This builds the app and puts it in `~/Applications`, so it's in Launchpad and Spotlight. It adds small hooks to `~/.claude/settings.json` so Claude Code reports what it's doing (your file is backed up first as `settings.json.claudebar-backup`), opens Claude Buddy, and with `--login` starts it at every login. Leave out `--login` and you can turn that on later in Settings.
+
+**First run:** a short welcome window checks that Claude Code is installed, that you're logged in to Claude (**Log in** opens Terminal with `claude`), and that Claude Buddy is connected to Claude Code (**Connect**). The mascot shows up once it's connected. If you use an API key, Bedrock or Vertex, choose **Continue anyway**.
+
+**Settings:** open Claude Buddy again from Launchpad or Spotlight (or its menu bar icon). The **Claude Code** section has **Connect** / **Disconnect** (adds or removes the hooks) and **Start at login**.
 
 **Typing slash commands:** the first time you pick a command, macOS asks to let Claude Buddy control your computer. Turn it on in **System Settings → Privacy & Security → Accessibility**, then pick the command again. It only ever types the command you picked, into the app running Claude.
 
@@ -69,7 +75,7 @@ cd claude-buddy && git pull && ./install.sh --login
 ./install.sh --uninstall
 ```
 
-Removes the hooks, the status line, the login item and its files in `~/.claude/claudebar`.
+Quits Claude Buddy and removes the hooks, the status line, the login item, its files in `~/.claude/claudebar` and the app in `~/Applications`. Hooks of your own in `settings.json` are kept.
 
 ## How it works
 
@@ -84,6 +90,7 @@ Removes the hooks, the status line, the login item and its files in `~/.claude/c
 | `Sources/MenuBarMascot.swift` | The animated menu bar mascot |
 | `Sources/PopoutPanel.swift` | The Details / Commands / Stats panel |
 | `Sources/Settings.swift`, `SettingsWindow.swift` | Preferences and the Settings window |
+| `Sources/Setup.swift`, `WelcomeWindow.swift` | Connecting to Claude Code, the login check, start at login, and the welcome window |
 | `Sources/Mascot.swift` | The mascot and its animations |
 | `Sources/Commands.swift`, `Stats.swift`, `Details.swift`, `Presence.swift` | Slash commands, usage, session details, noticing Claude start and quit |
 

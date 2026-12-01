@@ -15,11 +15,21 @@ plist="build/Claude Buddy.app/Contents/Info.plist"
 [ "$(plutil -extract CFBundleIdentifier raw "$plist")" = "com.dianussuqlain.claudebuddy" ] || { echo "FAIL  bundle id"; fail=1; }
 [ "$(plutil -extract CFBundleExecutable raw "$plist")" = "ClaudeBuddy" ] || { echo "FAIL  executable name"; fail=1; }
 [ -x "build/Claude Buddy.app/Contents/MacOS/ClaudeBuddy" ] || { echo "FAIL  executable missing"; fail=1; }
+[ "$(plutil -extract CFBundleIconFile raw "$plist")" = "AppIcon" ] || { echo "FAIL  CFBundleIconFile"; fail=1; }
+[ -s "build/Claude Buddy.app/Contents/Resources/AppIcon.icns" ] || { echo "FAIL  icon missing"; fail=1; }
+[ "$(plutil -extract LSMinimumSystemVersion raw "$plist")" = "13.0" ] || { echo "FAIL  minimum system not 13.0"; fail=1; }
+for h in claudebar-hook.sh claudebar-statusline.sh; do
+  cmp -s "hooks/$h" "build/Claude Buddy.app/Contents/Resources/hooks/$h" || { echo "FAIL  bundled $h"; fail=1; }
+done
+minos=$(vtool -show-build "build/Claude Buddy.app/Contents/MacOS/ClaudeBuddy" 2>/dev/null | awk '/minos/ { print $2; exit }')
+[ "$minos" = "13.0" ] || { echo "FAIL  binary built for macOS '$minos', not 13.0"; fail=1; }
+echo "ok    bundle: id, executable, icon, hooks, macOS 13"
 
 echo "== Checks"
 srcs=$(ls Sources/*.swift | grep -v '/main.swift$')
 # shellcheck disable=SC2086
-swiftc -O -o "$OUT/checks" $srcs tests/main.swift -framework Cocoa -framework IOKit 2>&1 | grep -v -E 'deprecated|^[0-9 ]*\||^ *`-|^$' || true
+swiftc -O -target "$(uname -m)-apple-macos13" -o "$OUT/checks" $srcs tests/main.swift \
+  -framework Cocoa -framework IOKit -framework ServiceManagement 2>&1 | grep -v -E 'deprecated|^[0-9 ]*\||^ *`-|^$' || true
 "$OUT/checks" || fail=1
 
 echo "== Hook"

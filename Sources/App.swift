@@ -165,7 +165,7 @@ final class StatusModel {
 
     /// Brings the app running the focus session to the front (Terminal, iTerm, VS Code, Claude...).
     func activateFocusApp() {
-        focusApp()?.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
+        focusApp()?.bringToFront()
     }
 
     /// The hook's notes on a session: transcript, cwd, app, ancestor pids, project, branch, project commands.
@@ -444,7 +444,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     var desktop: DesktopMascot!
     var popout: Popout!
     let settingsWindow = SettingsWindow()
+    let welcome = WelcomeWindow()
     let toast = Toast()
+    /// Setup isn't complete and Claude Code isn't connected: no mascot until the welcome window is done
+    /// (the menu bar icon opens it).
+    private(set) var holding = false
+    private var loginLaunch = false
 
     var timer: Timer?
     private var timerInterval: Double = 0
@@ -491,7 +496,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         }
     }
 
+    /// Done with the welcome window, and still connected. `-skipSetup YES` (used only by tests/cpu.sh) pretends so.
+    private var setupComplete: Bool {
+        UserDefaults.standard.bool(forKey: "skipSetup") || (Settings.setupDone && Setup.live.isConnected())
+    }
+
+    /// Opened again while running (Finder, Launchpad, Spotlight): the welcome window or Settings.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        show(launchAction(setupComplete: setupComplete, loginLaunch: false, reopen: true))
+        return false
+    }
+
+    private func show(_ a: LaunchAction) {
+        switch a {
+        case .nothing: break
+        case .welcome: popout.close(); welcome.show()
+        case .settings: openSettings()
+        }
+    }
+
+    /// The menu bar icon shows while the mascot is awake, while setup is waiting, and while a window of ours is open
+    /// (so it's clear the app is on even when "Only while Claude is running" would hide it).
+    private func updateStatusVisibility() {
+        statusItem.isVisible = !asleep || holding || welcome.isOpen || settingsWindow.isOpen
+    }
+
     func applicationDidFinishLaunching(_ n: Notification) {
+        loginLaunch = LoginItem.launchedAtLogin()   // first, while the launch event is still the current one
         Renderer.fitTitleColumn(to: ClaudeWords.working)
         ClaudeWords.onChange = { Renderer.fitTitleColumn(to: ClaudeWords.working) }
         ClaudeWords.refresh()
@@ -520,14 +551,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         NSLog("Claude Buddy: desktop=%d menuBar=%d touchBar=%d (this Mac has a Touch Bar: %d)",
               Settings.desktopMode ? 1 : 0, Settings.menuBarMascot ? 1 : 0, Settings.touchBarMode ? 1 : 0, Settings.hasTouchBar ? 1 : 0)
 
+        // Setup: new hook scripts after an update, the old LaunchAgent moved to a login item, the welcome window.
+        Setup.live.refreshScriptsIfNeeded()
+        LoginItem.migrateLegacy()
+        settingsWindow.onVisibilityChange = { [weak self] in self?.updateStatusVisibility() }
+        welcome.onVisibilityChange = { [weak self] in self?.updateStatusVisibility() }
+        welcome.onDone = { [weak self] in
+            guard let self else { return }
+            self.holding = false
+            self.checkForClaude()
+            self.updateStatusVisibility()
+        }
+        // The mascots wait only while they couldn't work (not connected). Someone updating from a version without
+        // the welcome window keeps their mascot; the window still shows once when the app is opened by hand.
+        let complete = setupComplete
+        holding = !complete && !Setup.live.isConnected()
+
         watchVisibility()
         model.tick()
-        if Settings.onlyWithClaude && !ClaudePresence.isRunning() {
-            sleep()   // started at login with no Claude around: stay out of sight until one starts
+        if holding || (Settings.onlyWithClaude && !ClaudePresence.isRunning()) {
+            sleep()   // setup to finish, or started at login with no Claude around: stay out of sight
         } else {
             wake()
         }
         watchForClaude()
+        if !UserDefaults.standard.bool(forKey: "skipSetup") {
+            show(launchAction(setupComplete: complete, loginLaunch: loginLaunch, reopen: false))
+        }
     }
 
     private func moodChanged(_ m: Mood) {
@@ -720,6 +770,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     }
 
     private func checkForClaude() {
+        if holding {
+            guard Setup.live.isConnected() else { return }   // connected in the welcome window: the mascots can work
+            holding = false
+            updateStatusVisibility()
+        }
         if !Settings.onlyWithClaude || ClaudePresence.isRunning() {
             goneSince = nil
             if asleep { wake() }
@@ -736,7 +791,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         if touchBarActive { disableTouchBar() }
         desktop.hide()
         popout.close()
-        statusItem.isVisible = false
+        updateStatusVisibility()
         timer?.invalidate()
         timer = nil
         setPage(.status)
@@ -895,7 +950,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         let text = "/" + cmd.name, run = Settings.runCommands
         let name = app.localizedName ?? "Claude"
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier {
-            app.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
+            app.bringToFront()
         }
         // Only type once that app is really in front, so keystrokes never land somewhere else.
         func attempt(_ n: Int) {
@@ -986,7 +1041,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     @objc private func statusClicked() {
         let e = NSApp.currentEvent
         let menuClick = e?.type == .rightMouseUp || e?.modifierFlags.contains(.option) == true || e?.modifierFlags.contains(.control) == true
-        if menuClick || desktop.shown {
+        if holding && !menuClick {
+            welcome.show()   // setup isn't finished: that comes first
+        } else if menuClick || desktop.shown {
             popout.close()
             statusItem.menu = menu
             statusItem.button?.performClick(nil)   // opens the menu, then hand clicks back to this action
@@ -1012,5 +1069,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         showBar()
         setPage(.status)
         model.startPreview(m)
+    }
+}
+
+extension NSRunningApplication {
+    /// Brings this app and all its windows to the front. macOS 13 also needs "ignoring other apps"; macOS 14 and
+    /// later ignore that option (it is deprecated there), so it is added only on 13, by its value (1 << 1), which
+    /// keeps the build free of deprecation warnings.
+    func bringToFront() {
+        var options: NSApplication.ActivationOptions = [.activateAllWindows]
+        if #unavailable(macOS 14) { options.insert(NSApplication.ActivationOptions(rawValue: 1 << 1)) }
+        activate(options: options)
     }
 }

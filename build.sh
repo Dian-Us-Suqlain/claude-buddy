@@ -1,11 +1,14 @@
 #!/bin/sh
-# Builds build/Claude Buddy.app
+# Builds build/Claude Buddy.app (macOS 13 or later), with its icon and the Claude Code hook scripts it installs.
 set -e
 cd "$(dirname "$0")"
 APP="build/Claude Buddy.app"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
-swiftc -O -o "$APP/Contents/MacOS/ClaudeBuddy" Sources/*.swift -framework Cocoa -framework IOKit
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/hooks"
+swiftc -O -target "$(uname -m)-apple-macos13" -o "$APP/Contents/MacOS/ClaudeBuddy" Sources/*.swift \
+  -framework Cocoa -framework IOKit -framework ServiceManagement
+cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp hooks/claudebar-hook.sh hooks/claudebar-statusline.sh "$APP/Contents/Resources/hooks/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -14,10 +17,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>Claude Buddy</string>
   <key>CFBundleIdentifier</key><string>com.dianussuqlain.claudebuddy</string>
   <key>CFBundleExecutable</key><string>ClaudeBuddy</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>LSUIElement</key><true/>
-  <key>LSMinimumSystemVersion</key><string>10.15</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
 </dict></plist>
 PLIST
 # Sign with a real identity when there is one (CLAUDEBUDDY_SIGN_ID, else the first "Apple Development"

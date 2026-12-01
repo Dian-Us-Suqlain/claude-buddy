@@ -106,6 +106,11 @@ enum Settings {
         get { bool("onlyWithClaude", true) }
         set { set("onlyWithClaude", newValue) }
     }
+    /// The welcome window was finished with Done (setup is complete while this is on and the hooks are still there).
+    static var setupDone: Bool {
+        get { bool("setupDone", false) }
+        set { set("setupDone", newValue) }
+    }
     /// Press Return after typing a command (off: it's typed and you press Return yourself).
     static var runCommands: Bool {
         get { bool("runCommands", false) }

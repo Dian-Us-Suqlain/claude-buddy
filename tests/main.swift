@@ -414,5 +414,224 @@ check(fi(false, true, false, false) == 1.0 / 8, "idle: 8 fps")
 check(fi(false, true, true, true) == 1.0 / 8, "busy on battery: 8 fps")
 check(fi(false, false, true, false) == 0.5, "nothing to see (asleep, locked, covered, or no mascot): twice a second")
 
+// MARK: Setup (a scratch home folder, never the real ~/.claude)
+
+let setupRoot = FileManager.default.temporaryDirectory.appendingPathComponent("claudebuddy-setup-\(getpid())")
+let repoHooks = URL(fileURLWithPath: #file).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("hooks")
+var setupCount = 0
+func scratchSetup(touchbarClaude: Bool = false) -> Setup {
+    setupCount += 1
+    let home = setupRoot.appendingPathComponent("home\(setupCount)")
+    try! FileManager.default.createDirectory(at: home.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+    return Setup(home: home, bundledHooks: repoHooks, claudeJSON: home.appendingPathComponent(".claude.json"),
+                 touchbarClaudePresent: { touchbarClaude })
+}
+func writeJSON(_ o: Any, to url: URL) {
+    try! JSONSerialization.data(withJSONObject: o).write(to: url)
+}
+func ourGroups(_ s: [String: Any]) -> [String: Int] {
+    var out: [String: Int] = [:]
+    for (ev, groups) in s["hooks"] as? [String: Any] ?? [:] {
+        out[ev] = (groups as? [[String: Any]] ?? []).filter {
+            ($0["hooks"] as? [[String: Any]] ?? []).contains { ($0["command"] as? String ?? "").contains("claudebar-hook") }
+        }.count
+    }
+    return out
+}
+
+// Connect on an empty home: 7 hooks, the status line, the scripts.
+do {
+    let s = scratchSetup()
+    check(!s.isConnected(), "setup: an empty home isn't connected")
+    let r = try! s.connect()
+    let st = try! s.readSettings()
+    check(!r.statusLineTaken, "setup: an empty home's status line is free")
+    check(ourGroups(st).count == 7 && ourGroups(st).values.allSatisfy { $0 == 1 }, "setup: connect adds the 7 hooks once each")
+    check(((st["statusLine"] as? [String: Any])?["command"] as? String) == Setup.statusCommand, "setup: connect adds the status line")
+    check(s.isConnected(), "setup: connected after connect")
+    check(FileManager.default.isExecutableFile(atPath: s.hookDir.appendingPathComponent("claudebar-hook.sh").path),
+          "setup: the hook script is installed and executable")
+    let pre = (((st["hooks"] as? [String: Any])?["PreToolUse"] as? [[String: Any]])?.first)
+    check(pre?["matcher"] as? String == "*", "setup: PreToolUse keeps its matcher")
+    check(!FileManager.default.fileExists(atPath: s.backupURL.path), "setup: no backup when there was no settings.json")
+    try! s.connect()
+    check(ourGroups(try! s.readSettings()).values.allSatisfy { $0 == 1 }, "setup: connecting twice doesn't double the hooks")
+}
+
+// Connect on settings with other hooks, a status line of your own, an older Claude Buddy entry, and other keys.
+do {
+    let s = scratchSetup()
+    let other: [String: Any] = ["hooks": [["type": "command", "command": "afplay ding.wav"]]]
+    let older: [String: Any] = ["hooks": [["type": "command", "command": "~/.claude/claudebar/claudebar-hook.sh working"]]]
+    let original: [String: Any] = [
+        "model": "opus", "permissions": ["allow": ["Bash(ls:*)"]],
+        "statusLine": ["type": "command", "command": "~/my-status.sh"],
+        "hooks": ["Stop": [other], "PreToolUse": [older], "PostCompact": [other]],
+    ]
+    writeJSON(original, to: s.settingsURL)
+    let r = try! s.connect()
+    let st = try! s.readSettings()
+    let hooks = st["hooks"] as? [String: Any] ?? [:]
+    check(r.statusLineTaken, "setup: your own status line is noticed")
+    check(((st["statusLine"] as? [String: Any])?["command"] as? String) == "~/my-status.sh", "setup: your own status line is left alone")
+    check((hooks["Stop"] as? [Any])?.count == 2, "setup: other Stop hooks are kept beside ours")
+    check((hooks["PostCompact"] as? [Any])?.count == 1, "setup: hooks for other events are kept")
+    check(ourGroups(st)["PreToolUse"] == 1 && (hooks["PreToolUse"] as? [Any])?.count == 1, "setup: an older Claude Buddy entry is replaced")
+    check(st["model"] as? String == "opus" && (st["permissions"] as? [String: Any]) != nil, "setup: other settings are kept")
+    let backup = try? JSONSerialization.jsonObject(with: Data(contentsOf: s.backupURL)) as? [String: Any]
+    check(backup?["model"] as? String == "opus" && ourGroups(backup ?? [:])["Stop"] == 0, "setup: the backup is the file as it was")
+    let text = (try? String(contentsOf: s.settingsURL)) ?? ""
+    check(text.contains("\"$HOME/.claude/claudebar/") && !text.contains("\\/"), "setup: slashes aren't escaped")
+
+    // Disconnect: only ours go.
+    check(try! s.disconnect() == .removed, "setup: disconnect removes")
+    let after = try! s.readSettings()
+    let ah = after["hooks"] as? [String: Any] ?? [:]
+    check(ourGroups(after).values.allSatisfy { $0 == 0 }, "setup: disconnect removes all our hooks")
+    check((ah["Stop"] as? [Any])?.count == 1 && (ah["PostCompact"] as? [Any])?.count == 1, "setup: disconnect keeps other hooks")
+    check(ah["PreToolUse"] == nil, "setup: an event left with no hooks is removed")
+    check(((after["statusLine"] as? [String: Any])?["command"] as? String) == "~/my-status.sh", "setup: disconnect keeps your status line")
+    check(!FileManager.default.fileExists(atPath: s.hookDir.path), "setup: disconnect removes ~/.claude/claudebar")
+}
+
+// Disconnect: removes our status line; kept for Touchbar Claude; fine with no settings.json; broken file left alone.
+do {
+    let s = scratchSetup()
+    try! s.connect()
+    try! s.disconnect()
+    let st = try! s.readSettings()
+    check(st["statusLine"] == nil && st["hooks"] == nil, "setup: disconnect removes our status line and the empty hooks")
+
+    let t = scratchSetup(touchbarClaude: true)
+    try! t.connect()
+    check(try! t.disconnect() == .keptForTouchbarClaude && t.isConnected(), "setup: hooks kept while Touchbar Claude uses them")
+
+    let empty = scratchSetup()
+    check((try? empty.disconnect()) == .removed, "setup: disconnect with no settings.json is fine")
+    check(!FileManager.default.fileExists(atPath: empty.settingsURL.path), "setup: and doesn't create one")
+
+    let odd = scratchSetup()
+    try! odd.connect()
+    var os = try! odd.readSettings()
+    var oh = os["hooks"] as! [String: Any]
+    oh["Custom"] = ["by": "hand"]
+    os["hooks"] = oh
+    try! odd.writeSettings(os)
+    try! odd.disconnect()
+    check(((try! odd.readSettings())["hooks"] as? [String: Any])?["Custom"] as? [String: String] == ["by": "hand"],
+          "setup: disconnect leaves a hook entry that isn't a list alone")
+
+    let broken = scratchSetup()
+    try! Data("{ \"model\": ".utf8).write(to: broken.settingsURL)
+    check((try? broken.connect()) == nil, "setup: a broken settings.json isn't connected over")
+    check((try? String(contentsOf: broken.settingsURL)) == "{ \"model\": ", "setup: a broken settings.json is left as it is")
+}
+
+// A settings.json that is a symbolic link (dotfiles) stays a link.
+do {
+    let s = scratchSetup()
+    let real = s.home.appendingPathComponent("dotfiles-settings.json")
+    writeJSON(["model": "opus"], to: real)
+    try! FileManager.default.createSymbolicLink(at: s.claudeDir.appendingPathComponent("settings.json"), withDestinationURL: real)
+    try! s.connect()
+    let link = try? FileManager.default.destinationOfSymbolicLink(atPath: s.claudeDir.appendingPathComponent("settings.json").path)
+    check(link == real.path, "setup: a linked settings.json stays a link")
+    check(ourGroups((try? JSONSerialization.jsonObject(with: Data(contentsOf: real)) as? [String: Any]) ?? [:]).count == 7,
+          "setup: and the hooks go into the file it points to")
+}
+
+// isConnected: false when a hook is missing or a script is different; refreshed after an update.
+do {
+    let s = scratchSetup()
+    try! s.connect()
+    var st = try! s.readSettings()
+    var hooks = st["hooks"] as! [String: Any]
+    hooks["Notification"] = nil
+    st["hooks"] = hooks
+    try! s.writeSettings(st)
+    check(!s.isConnected(), "setup: not connected with a hook missing")
+
+    let u = scratchSetup()
+    try! u.connect()
+    try! Data("#!/bin/sh\n# older\n".utf8).write(to: u.hookDir.appendingPathComponent("claudebar-hook.sh"))
+    check(!u.isConnected() && u.hooksInSettings(), "setup: not connected with an older script")
+    u.refreshScriptsIfNeeded()
+    check(u.isConnected(), "setup: the scripts are refreshed after an update")
+
+    let v = scratchSetup()
+    v.refreshScriptsIfNeeded()
+    check(!FileManager.default.fileExists(atPath: v.hookDir.path), "setup: scripts aren't put in when not connected")
+
+    let missing = Setup(home: scratchSetup().home, bundledHooks: setupRoot.appendingPathComponent("nowhere"),
+                        claudeJSON: setupRoot.appendingPathComponent("none.json"), touchbarClaudePresent: { false })
+    check((try? missing.connect()) == nil, "setup: connect fails cleanly without the bundled scripts")
+    check(!FileManager.default.fileExists(atPath: missing.settingsURL.path), "setup: and settings.json isn't touched")
+}
+
+// Logged in: a Claude account, an API key (value never kept), transcripts, nothing, an unreadable file.
+do {
+    let a = scratchSetup()
+    check(a.login() == .loggedOut, "login: nothing there is logged out")
+    writeJSON(["oauthAccount": ["accountUuid": "u-1", "emailAddress": "x@example.com"]], to: a.claudeJSON)
+    check(a.login() == .loggedIn, "login: a Claude account is logged in")
+    writeJSON(["oauthAccount": ["accountUuid": ""], "numStartups": 3], to: a.claudeJSON)
+    check(a.login() == .loggedOut, "login: an empty account id is logged out")
+
+    let k = scratchSetup()
+    let secret = "sk-ant-checks-\(getpid())-not-a-real-key"
+    writeJSON(["primaryApiKey": secret], to: k.claudeJSON)
+    check(k.login() == .loggedIn, "login: an API key counts as logged in")
+    _ = k.claudeExecutable()
+    var leaked = false
+    for name in [suite, "com.dianussuqlain.claudebuddy"] {
+        if let d = UserDefaults(suiteName: name)?.dictionaryRepresentation(), "\(d)".contains(secret) { leaked = true }
+    }
+    let files = FileManager.default.enumerator(atPath: k.home.path)?.allObjects as? [String] ?? []
+    for f in files where f != ".claude.json" {
+        if let t = try? String(contentsOf: k.home.appendingPathComponent(f)), t.contains(secret) { leaked = true }
+    }
+    check(!leaked, "login: the API key isn't stored anywhere")
+
+    let t = scratchSetup()
+    let proj = t.claudeDir.appendingPathComponent("projects/-Users-me-code")
+    try! FileManager.default.createDirectory(at: proj, withIntermediateDirectories: true)
+    check(t.login() == .loggedOut, "login: an empty projects folder isn't enough")
+    try! Data("{}\n".utf8).write(to: proj.appendingPathComponent("abc.jsonl"))
+    check(t.login() == .loggedIn, "login: transcripts count as logged in")
+
+    let u = scratchSetup()
+    try! Data("not json".utf8).write(to: u.claudeJSON)
+    check(u.login() == .unreadable, "login: an unreadable ~/.claude.json says so")
+}
+
+// Installed: a fake `claude` in a scratch home is found, an empty home isn't (system paths left out).
+do {
+    let savedBins = ClaudeWords.systemBins
+    ClaudeWords.systemBins = []
+    let e = scratchSetup()
+    check(!e.claudeInstalled() && e.claudeExecutable() == nil, "installed: an empty home has no Claude Code")
+    let bin = e.home.appendingPathComponent(".local/bin")
+    try! FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+    try! Data("#!/bin/sh\n".utf8).write(to: bin.appendingPathComponent("claude"))
+    try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent("claude").path)
+    check(e.claudeInstalled(), "installed: ~/.local/bin/claude is found")
+    check(e.claudeExecutable()?.path == bin.appendingPathComponent("claude").path, "installed: and is what Log in runs")
+    check(ClaudeWords.home != e.home, "installed: the checks put ClaudeWords' home back")
+    ClaudeWords.systemBins = savedBins
+    let script = Setup.loginScript(claude: URL(fileURLWithPath: "/Users/o'neil/.local/bin/claude"))
+    check(script.contains(#"'/Users/o'\''neil/.local/bin/claude'"#) && script.hasPrefix("#!/bin/zsh -l"),
+          "login script: quotes the path safely")
+}
+
+// What to show when the app opens.
+check(launchAction(setupComplete: false, loginLaunch: false, reopen: false) == .welcome, "launch: first run shows the welcome window")
+check(launchAction(setupComplete: false, loginLaunch: true, reopen: false) == .nothing, "launch: at login, no window even before setup")
+check(launchAction(setupComplete: true, loginLaunch: true, reopen: false) == .nothing, "launch: at login, no window")
+check(launchAction(setupComplete: true, loginLaunch: false, reopen: false) == .settings, "launch: opened by hand shows Settings")
+check(launchAction(setupComplete: true, loginLaunch: false, reopen: true) == .settings, "reopen: Settings once set up")
+check(launchAction(setupComplete: false, loginLaunch: false, reopen: true) == .welcome, "reopen: welcome until set up")
+check(!Settings.setupDone, "settings: setup isn't done by default")
+try? FileManager.default.removeItem(at: setupRoot)
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

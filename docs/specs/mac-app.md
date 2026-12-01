@@ -1,6 +1,6 @@
 # Spec: Claude Buddy as a normal Mac app, with a Claude login check
 
-Status: **approved** (2026-12-01). Decisions: build from source for now (A), no Apple Developer Program yet; API-key users count as logged in; minimum macOS 13.
+Status: **approved** (2026-12-01), **done** (2026-12-01, live-tested). Decisions: build from source for now (A), no Apple Developer Program yet; API-key users count as logged in; minimum macOS 13.
 
 ## The request
 

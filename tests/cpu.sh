@@ -19,7 +19,7 @@ measure() {
   dir="$TMP/$1"; mkdir -p "$dir"
   now=$(date +%s)
   if [ "$2" = busy ]; then echo "working $now $now $now Bash" > "$dir/cpu-test"; else echo "idle $now $now $now" > "$dir/cpu-test"; fi
-  "$BIN" -sessionsDir "$dir" -desktopMode "$3" -menuBarMascot YES -onlyWithClaude NO -powerSource "$4" >/dev/null 2>&1 &
+  "$BIN" -sessionsDir "$dir" -desktopMode "$3" -menuBarMascot YES -onlyWithClaude NO -skipSetup YES -powerSource "$4" >/dev/null 2>&1 &
   pid=$!
   sleep 8; a=$(cputime $pid)
   sleep "$SECS"; b=$(cputime $pid)

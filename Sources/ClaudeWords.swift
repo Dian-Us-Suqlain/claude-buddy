@@ -71,9 +71,13 @@ enum ClaudeWords {
         return nil
     }
 
+    /// The `claude` command outside the home folder (Homebrew, npm). Swappable for the checks.
+    static var systemBins = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+
     /// Where Claude Code may be installed, most likely first: the native install, the `claude`
     /// command (Homebrew, npm: resolves to the program or its cli.js), then the Claude app's own copy.
-    static func candidates() -> [URL] {
+    /// `home` is passed in by Setup's checks, so they never swap the shared one that `load()` reads in the background.
+    static func candidates(home: URL = home) -> [URL] {
         let fm = FileManager.default
         var out: [URL] = []
         func newest(in dir: URL) -> URL? {
@@ -81,7 +85,7 @@ enum ClaudeWords {
             return names.max(by: versionLess).map { dir.appendingPathComponent($0) }
         }
         if let v = newest(in: home.appendingPathComponent(".local/share/claude/versions")) { out.append(v) }
-        for p in [home.appendingPathComponent(".local/bin/claude").path, "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+        for p in [home.appendingPathComponent(".local/bin/claude").path] + systemBins
         where fm.fileExists(atPath: p) {
             out.append(URL(fileURLWithPath: p).resolvingSymlinksInPath())
         }

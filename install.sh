@@ -1,97 +1,41 @@
 #!/bin/sh
-# Builds Claude Buddy, installs the Claude Code hooks, and (optionally) starts it at login.
-#   ./install.sh            build + hooks + launch
-#   ./install.sh --login    also start Claude Buddy automatically when you log in
+# Builds Claude Buddy, puts it in ~/Applications (Launchpad, Spotlight), connects it to Claude Code, and opens it.
+#   ./install.sh            build + install + connect + open
+#   ./install.sh --login    also start Claude Buddy when you log in (you can also turn this on in its Settings)
 #   ./install.sh --uninstall
 set -e
 cd "$(dirname "$0")"
-HOOK_DIR="$HOME/.claude/claudebar"
-SETTINGS="$HOME/.claude/settings.json"
-AGENT="$HOME/Library/LaunchAgents/com.dianussuqlain.claudebuddy.plist"
+DEST="$HOME/Applications/Claude Buddy.app"
+BIN="$DEST/Contents/MacOS/ClaudeBuddy"
 OLD_AGENT="$HOME/Library/LaunchAgents/com.touchbarclaude.app.plist"
+LEGACY_AGENT="$HOME/Library/LaunchAgents/com.dianussuqlain.claudebuddy.plist"
 
 if [ "$1" = "--uninstall" ]; then
-  launchctl unload "$AGENT" 2>/dev/null || true
-  rm -f "$AGENT"; pkill -x ClaudeBuddy || true
-  # The hooks and ~/.claude/claudebar are shared with the original Touchbar Claude: leave them while it's installed.
-  if [ -f "$OLD_AGENT" ] || pgrep -x TouchbarClaude >/dev/null 2>&1; then
-    echo "Claude Buddy removed. The Claude Code hooks and $HOOK_DIR were kept: Touchbar Claude still uses them."
-    exit 0
-  fi
-  python3 - "$SETTINGS" remove <<'PY'
-import json, sys
-p = sys.argv[1]
-s = json.load(open(p))
-hooks = s.get("hooks", {})
-for ev in list(hooks):
-    hooks[ev] = [g for g in hooks[ev] if not any("claudebar-hook" in h.get("command", "") for h in g.get("hooks", []))]
-    if not hooks[ev]: del hooks[ev]
-if not hooks: s.pop("hooks", None)
-if "claudebar" in s.get("statusLine", {}).get("command", ""): s.pop("statusLine")
-json.dump(s, open(p, "w"), indent=2)
-PY
-  rm -rf "$HOOK_DIR"
-  echo "Claude Buddy removed."
+  pkill -x ClaudeBuddy 2>/dev/null || true
+  # Use the installed app to undo what it did. An older install only has a copy in build/, which may predate
+  # --disconnect (it would just start the app), so build it fresh first.
+  if [ ! -x "$BIN" ]; then ./build.sh >/dev/null; BIN="build/Claude Buddy.app/Contents/MacOS/ClaudeBuddy"; fi
+  "$BIN" --stop-at-login >/dev/null 2>&1 || true
+  ok=1
+  "$BIN" --disconnect || ok=0
+  launchctl unload "$LEGACY_AGENT" 2>/dev/null || true
+  rm -f "$LEGACY_AGENT"
+  rm -rf "$DEST"
+  if [ $ok = 1 ]; then echo "Claude Buddy removed."; else echo "Claude Buddy removed, but its hooks are still in ~/.claude/settings.json (see above)."; exit 1; fi
   exit 0
 fi
 
 ./build.sh
-mkdir -p "$HOOK_DIR"
-cp hooks/claudebar-hook.sh "$HOOK_DIR/claudebar-hook.sh"
-chmod +x "$HOOK_DIR/claudebar-hook.sh"
-cp hooks/claudebar-statusline.sh "$HOOK_DIR/claudebar-statusline.sh"
-chmod +x "$HOOK_DIR/claudebar-statusline.sh"
+pkill -x ClaudeBuddy 2>/dev/null || true
+mkdir -p "$HOME/Applications"
+rm -rf "$DEST"
+ditto "build/Claude Buddy.app" "$DEST"
+echo "Installed $DEST"
 
-[ -f "$SETTINGS" ] && cp "$SETTINGS" "$SETTINGS.claudebar-backup"
-python3 - "$SETTINGS" <<'PY'
-import json, os, sys
-p = sys.argv[1]
-s = json.load(open(p)) if os.path.exists(p) else {}
-cmd = lambda st: '"$HOME/.claude/claudebar/claudebar-hook.sh" ' + st
-wanted = [
-    ("SessionStart", None, "idle"),
-    ("UserPromptSubmit", None, "working"),
-    ("PreToolUse", "*", "working"),
-    ("PostToolUse", "*", "working"),
-    ("Notification", "permission_prompt", "waiting"),
-    ("Stop", None, "done"),
-    ("SessionEnd", None, "end"),
-]
-hooks = s.setdefault("hooks", {})
-for ev, matcher, st in wanted:
-    groups = [g for g in hooks.get(ev, []) if not any("claudebar-hook" in h.get("command", "") for h in g.get("hooks", []))]
-    g = {"hooks": [{"type": "command", "command": cmd(st), "timeout": 5}]}
-    if matcher: g = {"matcher": matcher, **g}
-    groups.append(g)
-    hooks[ev] = groups
-# Status line: only claim it if you don't already have one (it prints nothing).
-if "statusLine" not in s:
-    s["statusLine"] = {"type": "command", "command": '"$HOME/.claude/claudebar/claudebar-statusline.sh"'}
-elif "claudebar" not in s["statusLine"].get("command", ""):
-    print("You already have a statusLine, so plan usage % won't be shown in Claude Buddy.")
-    print("See 'Already have a status line?' in the README to add it.")
-json.dump(s, open(p, "w"), indent=2)
-print("Hooks installed in", p)
-PY
-
-if [ "$1" = "--login" ]; then
-  mkdir -p "$HOME/Library/LaunchAgents"
-  cat > "$AGENT" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>com.dianussuqlain.claudebuddy</string>
-  <key>ProgramArguments</key><array><string>$(pwd)/build/Claude Buddy.app/Contents/MacOS/ClaudeBuddy</string></array>
-  <key>RunAtLoad</key><true/>
-</dict></plist>
-PLIST
-  launchctl unload "$AGENT" 2>/dev/null || true
-  launchctl load "$AGENT"
-  echo "Claude Buddy will start at login."
-fi
+"$BIN" --connect
+[ "$1" = "--login" ] && "$BIN" --start-at-login
 
 [ -f "$OLD_AGENT" ] && echo "Note: the original Touchbar Claude is also set to start at login ($OLD_AGENT). Left as it is."
-pkill -x ClaudeBuddy 2>/dev/null || true
 sleep 0.5
-open "build/Claude Buddy.app"
-echo "Claude Buddy is running. It shows up while Claude is running (settings: its menu bar icon)."
+open "$DEST"
+echo "Claude Buddy is open. It shows up while Claude is running; open it again from Launchpad or Spotlight for Settings."

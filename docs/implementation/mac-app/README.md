@@ -2,7 +2,7 @@
 
 Spec: [`docs/specs/mac-app.md`](../../specs/mac-app.md) (approved 2026-12-01: build from source for now; API-key
 users count as logged in; minimum macOS 13).
-Status: **waiting for approval**.
+Status: **approved** (2026-12-01), **done** (2026-12-01): tests [`test-report.md`](test-report.md), review [`review-report.md`](review-report.md).
 
 ## Step 1: the app icon
 

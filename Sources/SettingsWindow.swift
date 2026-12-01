@@ -14,6 +14,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         c.action = #selector(ActionBox.fire)
     }
     var onResetPosition: (() -> Void)?
+    /// Opened or closed: the menu bar icon stays visible while it's open.
+    var onVisibilityChange: (() -> Void)?
+    var isOpen: Bool { window?.isVisible == true }
 
     func show() {
         if window == nil { build() }
@@ -21,6 +24,18 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         window?.center()
         window?.makeKeyAndOrderFront(nil)
+        onVisibilityChange?()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in self?.onVisibilityChange?() }
+    }
+
+    private func alert(_ text: String) {
+        let a = NSAlert()
+        a.messageText = "Claude Buddy"
+        a.informativeText = text
+        if let window { a.beginSheetModal(for: window) } else { a.runModal() }
     }
 
     private func build() {
@@ -91,7 +106,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         if !Settings.hasTouchBar {
             stack.addArrangedSubview(note("This Mac has no Touch Bar.", indent: 20))
         }
-        stack.addArrangedSubview(note("The menu bar icon always stays, so Claude Buddy can be reached even with everything else off.", indent: 0))
+        stack.addArrangedSubview(note("The menu bar icon stays even with everything else off, except while \"Only while Claude is "
+            + "running\" hides Claude Buddy. Open Claude Buddy again (Launchpad, Spotlight) to get back here.", indent: 0))
 
         stack.setCustomSpacing(18, after: stack.arrangedSubviews.last!)
         stack.addArrangedSubview(heading("Behaviour"))
@@ -103,6 +119,51 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             stack.addArrangedSubview(check("Touch Bar: keep it showing", get: { Settings.keepShowing }, set: { Settings.keepShowing = $0 },
                                            enabled: { Settings.touchBarMode }))
         }
+
+        // Claude Code: the hooks, and start at login
+        stack.setCustomSpacing(18, after: stack.arrangedSubviews.last!)
+        stack.addArrangedSubview(heading("Claude Code"))
+        let connLabel = NSTextField(labelWithString: "")
+        let connButton = NSButton(title: "", target: nil, action: nil)
+        connButton.bezelStyle = .rounded
+        connButton.controlSize = .small
+        let refreshConn = {
+            let on = Setup.live.isConnected()
+            connLabel.stringValue = on ? "Connected to Claude Code" : "Not connected to Claude Code"
+            connButton.title = on ? "Disconnect" : "Connect"
+        }
+        bind(connButton) { [weak self] in
+            let setup = Setup.live
+            do {
+                if setup.isConnected() {
+                    if try setup.disconnect() == .keptForTouchbarClaude {
+                        self?.alert("The hooks were kept: the original Touchbar Claude still uses them.")
+                    }
+                } else {
+                    try setup.connect()
+                }
+            } catch {
+                self?.alert("\(error)")
+            }
+            refreshConn()
+        }
+        controls.append((connButton, refreshConn))
+        let connRow = NSStackView(views: [connLabel, connButton])
+        connRow.spacing = 8
+        stack.addArrangedSubview(connRow)
+        stack.addArrangedSubview(note("Connecting adds Claude Buddy's hooks and status line to ~/.claude/settings.json "
+            + "(a backup is kept next to it). Without them the mascot can't tell what Claude Code is doing.", indent: 0))
+
+        let login = NSButton(checkboxWithTitle: "Start at login", target: nil, action: nil)
+        bind(login) { [weak self] in
+            if let e = LoginItem.set(login.state == .on) { self?.alert("Couldn't change start at login: \(e)") }
+            login.state = LoginItem.isOn ? .on : .off
+        }
+        controls.append((login, { login.state = LoginItem.isOn ? .on : .off }))
+        stack.addArrangedSubview(login)
+
+        stack.setCustomSpacing(18, after: stack.arrangedSubviews.last!)
+        stack.addArrangedSubview(note("Not made by or affiliated with Anthropic.", indent: 0))
 
         stack.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView()
